@@ -18,6 +18,7 @@
 |---|---|
 | 吊坯挠度记录 | `GET /api/datasets` 查询，`POST /api/datasets` 按内容哈希登记 CSV |
 | 尾部风险验算 | `POST /api/runs` 提交异步计算，`GET /api/runs/{id}` 读取状态、结果和指标 |
+| 新旧挂具严重下垂对比 | `POST /api/runs`（`kind=fixture_compare` 并带 `sag_line_mm`），`GET /api/domain/fixture-comparison/current` 读取当前发布的完整结果 |
 | 穴位挠度复验 | `GET /api/domain/sag-tray-dispatch/{run_id}` 提供下游结构化数据，`GET /api/runs/{id}/csv` 导出明细 |
 | 窑道托盘派单 | `POST /api/runs/{id}/review` 复核签发，`GET /api/runs/{id}/handoff.csv` 导出已签发项目 |
 | 审计 | `GET /api/audit` 读取导入、计算、签发、退回记录 |
@@ -36,10 +37,28 @@
 | `pocket` | 托盘穴位 | 1–80 |
 | `stage` | 录入用途 | 历史拟合 / 独立校验 / 待复验 |
 | `sag_mm` | 冷却下垂（mm） | 0–100 |
+| `fixture` | 挂具类型（可选，仅挂具对比必填） | 旧挂具 / 新挂具 |
+| `firing_batch` | 烧次编号（可选，仅挂具对比必填） | text |
+
+旧的六列表头仍可导入（`fixture`、`firing_batch` 留空）；挂具对比单据只接受两列都填写的记录。
 
 运行参数 `priority_probability` 默认 0.035，范围 0.005–0.06。尾概率越低越罕见。每个窑道均须先通过独立校验。
 
 数据不足或输入口径不成立时，任务返回 `failed` 及诊断信息。演示使用固定种子；可用数据版本 SHA-256、运行参数与依赖版本复现。
+
+## 新旧挂具严重下垂对比
+
+换挂具后，试制组按**同窑道、同烧次**配对新旧挂具的试烧托盘，估计测点超过指定高挠度线的概率差及其区间：
+
+- 逐对计算旧、新挂具托盘内超过 `sag_line_mm` 的测点比例，取旧减新差值；正值表示换新挂具后严重下垂减少。
+- 每个成对烧次权重相同，概率差取逐对差值的等权均值，区间为成对差值的 90% t 区间（按烧次配对，不假设两总体独立）。
+- 只有单侧挂具记录的烧次不计入配对；窑道配对少于 2 对时只标记 `证据不足`，不估计概率差、不做外推。
+- 输入以提交计算（开算）时的数据快照为准，后续上传不影响在跑单据。
+
+提交时在 `/api/runs` 传 `kind="fixture_compare"` 与高挠度线 `sag_line_mm`（0.01–100 mm），记录需带 `fixture`（旧挂具/新挂具）与 `firing_batch`。带挂具标记的记录只用于本对比，不进入尾部复验派单。
+
+**断点续跑与整体切换**：worker 每次认领只推进一个窑道，结论写入 `runs.checkpoint`；中断后续跑不重算已完成的窑道，只有真正租约过期的重认领才占用重试次数。所有窑道都有结论后才一次性更新 `publications` 单例指针；重算期间 `GET /api/domain/fixture-comparison/current` 继续返回上一份完整结果，没有历史结果时返回 404。同数据版本、同高挠度线的重复提交按唯一约束返回 409。
+
 
 ## 启动
 
@@ -77,12 +96,14 @@ curl -fsS http://127.0.0.1:19529/api/auth/login \
 3. 08:35 提交 3.5% 单点尾概率复验线。
 4. 08:45 核对 D-02 的 SW-T201 极低尾概率和 SW-T202 优先复验。
 5. 09:00 将 D-05 的 SW-T501 交量测班比对独立校验批偏差。
-6. 09:20 复核员签发高优先级穴位并移交托盘清单。
+6. 09:10 换挂具后按 4.0 mm 高挠度线提交 `fixture_compare`：D-02 三个成对烧次给出概率差与区间，D-05 仅一对、标证据不足。
+7. 09:20 复核员签发高优先级穴位并移交托盘清单。
 
 ## 维护
 
 - 在容器内重播 seed，执行 `docker compose exec -T backend python -m scripts.seed_demo`。同内容只登记一次。
 - 本地开发可安装 `backend/requirements.txt`，进入 `backend/` 后为 API 与 worker 设置相同的数据库和 Redis 连接，再分别运行 `uvicorn src.main:app` 和 `python -m src.worker`。
+- 运行测试：`pip install -r backend/requirements-dev.txt` 后在 `backend/` 执行 `python -m pytest`（用内存 SQLite 与桩 Redis，不依赖外部服务）。
 - `backend/src/business` 存放数据生成、核心算法和业务交接，`models/routes/services` 管理存储、认证、任务和复核，`scripts/seed_demo.py` 与 `migrations` 负责初始化。
 - `BACKEND_PORT`、`DB_PORT` 控制本机端口，`SEED_DEMO` 控制启动演示数据，`DB_PASSWORD` 和 `JWT_SECRET` 配置连接与签名。部署时使用独立签名密钥及数据库密码，并关闭演示数据。
 - `Role`、`Stage`、`Decision` 位于 `src/constants/workflow.py`，用于 JWT、运行响应和复核接口。

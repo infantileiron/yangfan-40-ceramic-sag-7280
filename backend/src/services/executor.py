@@ -7,13 +7,15 @@ from sqlalchemy import and_, or_, select, update
 
 from src.business.algorithm import analyze
 from src.business.profile import PROFILE
-from src.config.settings import ARTIFACTS, Session
-from src.constants.workflow import Stage
+from src.config.settings import ARTIFACTS, Session, redis
+from src.constants.workflow import RunKind, Stage
 from src.models.base import new_id, utcnow
 from src.models.dataset import Dataset
 from src.models.run import Run
+from src.services import fixture_jobs
 from src.services.audit import record
 from src.services.exports import result_keys
+from src.services.runs import WAKE_KEY
 from src.utils.csv_data import render_csv
 
 log = logging.getLogger(__name__)
@@ -43,7 +45,7 @@ def claim():
         run.started_at = utcnow()
         run.attempts += 1
         dataset = db.get(Dataset, run.dataset_id)
-        return run.id, run.lease, run.parameter, dataset.rows
+        return run.id, run.lease, run.parameter, dataset.rows, run.kind, run.sag_line
 
 
 def verify_result(result):
@@ -61,8 +63,26 @@ def verify_result(result):
     return result
 
 
-def execute(job):
-    run_id, lease, parameter, rows = job
+def _requeue(run_id, lease):
+    """挂具对比单批处理结束但仍有窑道未完成：回到队列等待下一次认领，不重算已完成窑道。
+
+    这是确定性的续跑而非失败，回退 attempts，避免窑道数超过 MAX_ATTEMPTS 时被误判失败；
+    只有真正中断（租约过期后被重新认领）才占用重试次数。
+    """
+    with Session.begin() as db:
+        db.execute(
+            update(Run)
+            .where(Run.id == run_id, Run.lease == lease, Run.status == Stage.RUNNING.value)
+            .values(status=Stage.QUEUED.value, lease=None, attempts=0)
+        )
+    try:
+        redis.lpush(WAKE_KEY, run_id)
+    except Exception:
+        log.warning("Redis requeue signal failed for %s; worker will poll.", run_id)
+
+
+def run_tail_risk(job):
+    run_id, lease, parameter, rows, _kind, _sag_line = job
     artifact = None
     result = None
     error = None
@@ -71,7 +91,8 @@ def execute(job):
         artifact = f"{run_id}-{lease}.csv"
         path = ARTIFACTS / artifact
         temporary = path.with_suffix(".tmp")
-        temporary.write_text("\ufeff" + render_csv(result["rows"], result_keys(), protect=True), encoding="utf-8")
+        bom = "\ufeff"
+        temporary.write_text(bom + render_csv(result["rows"], result_keys(), protect=True), encoding="utf-8")
         temporary.replace(path)
     except ValueError as exc:
         error = str(exc)
@@ -89,3 +110,27 @@ def execute(job):
             record(db, "worker", f"run_{stage}", run_id)
     if artifact and (error or not change.rowcount):
         (ARTIFACTS / artifact).unlink(missing_ok=True)
+
+
+def run_fixture_compare(job):
+    run_id, lease, _parameter, rows, _kind, _sag_line = job
+    try:
+        fixture_jobs.validate_fixture_rows(rows)
+        finished = fixture_jobs.advance(run_id, lease)
+    except ValueError as exc:
+        fixture_jobs.fail_run(run_id, lease, str(exc))
+        return
+    except Exception:
+        log.exception("Fixture run %s failed", run_id)
+        fixture_jobs.fail_run(run_id, lease, "挂具对比计算失败。请检查输入并重新提交。")
+        return
+    if not finished:
+        _requeue(run_id, lease)
+
+
+def execute(job):
+    kind = job[4]
+    if kind == RunKind.FIXTURE_COMPARE.value:
+        run_fixture_compare(job)
+    else:
+        run_tail_risk(job)

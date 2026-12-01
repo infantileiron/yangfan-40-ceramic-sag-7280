@@ -1,0 +1,4 @@
+# 本地测试依赖，不进入生产镜像（生产依赖见 requirements.txt）。
+-r requirements.txt
+pytest==8.3.5
+httpx==0.28.1

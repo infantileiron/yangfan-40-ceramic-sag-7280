@@ -26,6 +26,8 @@ out/
 .parcel-cache/
 coverage/
 venv/
+.pytest_cache/
+backend/.pytest-artifacts/
 target/
 *.o
 *.obj

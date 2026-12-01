@@ -17,8 +17,20 @@
     {"key":"tray","label":"托盘编号","type":"text"},
     {"key":"pocket","label":"托盘穴位","type":"number","min":1,"max":80},
     {"key":"stage","label":"录入用途","type":"text","choices":["历史拟合","独立校验","待复验"]},
-    {"key":"sag_mm","label":"冷却下垂（mm）","type":"number","min":0,"max":100}
+    {"key":"sag_mm","label":"冷却下垂（mm）","type":"number","min":0,"max":100},
+    {"key":"fixture","label":"挂具类型","type":"text","choices":["旧挂具","新挂具"],"optional":true},
+    {"key":"firing_batch","label":"烧次编号","type":"text","optional":true}
   ],
+  "fixture_compare": {
+    "kinds": ["tail_risk", "fixture_compare"],
+    "columns": ["fixture", "firing_batch"],
+    "sag_line": {"key":"sag_line_mm","label":"高挠度线（mm）","min":0.01,"max":100.0},
+    "min_pairs": 2,
+    "confidence_level": 0.9,
+    "insufficient_status": "证据不足",
+    "concluded_status": "结论可发布",
+    "method": "按同窑道、同烧次配对新旧挂具的试烧托盘，分别计算超过指定高挠度线的测点比例，逐对取旧减新差值（正值表示换新挂具后严重下垂减少），每个成对烧次权重相同，用成对差值的 90% t 区间给出概率差区间。只有单侧挂具记录的烧次不计入配对；窑道配对少于 2 对时标记证据不足，不估计概率差也不做外推。"
+  },
   "parameter": {"key":"priority_probability","label":"优先复验尾概率线","default":0.035,"min":0.005,"max":0.06,"step":0.005,"description":"尾概率越低越罕见。每个窑道均须先通过独立校验。"},
   "result_columns": [
     {"key":"sample_id","label":"吊坯测次"},{"key":"lane","label":"窑道"},{"key":"tray","label":"托盘"},{"key":"pocket","label":"穴位"},

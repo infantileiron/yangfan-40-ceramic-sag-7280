@@ -7,10 +7,15 @@ import math
 
 def parse_csv(contents, columns):
     keys = [field["key"] for field in columns]
+    required_keys = [field["key"] for field in columns if not field.get("optional")]
+    optional_keys = [field["key"] for field in columns if field.get("optional")]
     try:
         reader = csv.DictReader(io.StringIO(contents.lstrip("\ufeff"), newline=""), strict=True)
-        if reader.fieldnames != keys:
-            raise ValueError(f"CSV 表头应按此顺序填写：{', '.join(keys)}")
+        if reader.fieldnames not in (keys, required_keys):
+            raise ValueError(
+                f"CSV 表头应按此顺序填写：{', '.join(keys)}"
+                + (f"（可仅保留必填列：{', '.join(required_keys)}）" if optional_keys else "")
+            )
         rows = []
         seen = set()
         for line, record in enumerate(reader, start=2):
@@ -18,6 +23,8 @@ def parse_csv(contents, columns):
                 raise ValueError("每份数据最多 5,000 条。")
             if None in record or None in record.values():
                 raise ValueError(f"第 {line} 行列数与表头不符。")
+            for missing in optional_keys:
+                record.setdefault(missing, "")
             converted = {field["key"]: coerce(record[field["key"]].strip(), field, line) for field in columns}
             sample = converted["sample_id"]
             if sample in seen:

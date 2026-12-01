@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 
 from src.config.settings import Session
 from src.constants.workflow import Decision, Stage
+from src.services import publications
 from src.services.reviews import lookup
 from src.services.runs import require
 
@@ -24,3 +25,8 @@ def dispatch(run_id: str):
             "calibration_by_lane": run.result["calibration_by_lane"],
             "tray_dispatch": build_dispatch(run.result["rows"], approved),
         }
+
+
+@router.get("/domain/fixture-comparison/current", summary="读取当前发布的新旧挂具严重下垂概率差")
+def fixture_comparison_current():
+    return publications.current_publication()

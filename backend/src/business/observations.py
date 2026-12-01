@@ -30,7 +30,8 @@ def read_lanes(rows):
             lane.fit.append(row["sag_mm"])
         elif stage == "独立校验":
             lane.calibration.append(row["sag_mm"])
-        else:
+        elif not row.get("fixture"):
+            # 带挂具/烧次标记的试烧记录只用于新旧挂具对比，不进入尾部复验派单。
             lane.candidates.append(row)
     active = {label: lane for label, lane in lanes.items() if lane.candidates}
     if not active:
